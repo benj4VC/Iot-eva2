@@ -1,6 +1,15 @@
 
 package cl.benja.dispensadoriot
 
+import cl.benja.dispensadoriot.data.ArduinoBleClient
+import cl.benja.dispensadoriot.data.Horario
+import cl.benja.dispensadoriot.data.Operacion
+import cl.benja.dispensadoriot.ui.screens.ControlScreen
+import cl.benja.dispensadoriot.ui.screens.HistorialScreen
+import cl.benja.dispensadoriot.ui.screens.InicioScreen
+import cl.benja.dispensadoriot.ui.screens.LoginScreen
+import cl.benja.dispensadoriot.ui.screens.SeleccionarDispensadorScreen
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -20,21 +29,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cl.benja.dispensadoriot.data.Horario
-import cl.benja.dispensadoriot.data.Operacion
-import cl.benja.dispensadoriot.ui.screens.ControlScreen
-import cl.benja.dispensadoriot.ui.screens.HistorialScreen
-import cl.benja.dispensadoriot.ui.screens.InicioScreen
-import cl.benja.dispensadoriot.ui.screens.LoginScreen
-import cl.benja.dispensadoriot.ui.screens.SeleccionarDispensadorScreen
+
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
+
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private enum class Pantalla {
     LOGIN,
@@ -44,12 +50,20 @@ private enum class Pantalla {
     HISTORIAL
 }
 
+// -----------------------------------------------------
+// FECHA ACTUAL
+// -----------------------------------------------------
+
 private fun fechaActual(): String {
     return SimpleDateFormat(
         "dd/MM/yyyy HH:mm",
         Locale.getDefault()
     ).format(Date())
 }
+
+// -----------------------------------------------------
+// CONVERTIR HORARIO A MAP
+// -----------------------------------------------------
 
 private fun horarioAMap(horario: Horario): Map<String, Any> {
     return mapOf(
@@ -60,6 +74,10 @@ private fun horarioAMap(horario: Horario): Map<String, Any> {
     )
 }
 
+// -----------------------------------------------------
+// CONVERTIR OPERACION A MAP
+// -----------------------------------------------------
+
 private fun operacionAMap(operacion: Operacion): Map<String, Any> {
     return mapOf(
         "accion" to operacion.accion,
@@ -67,6 +85,10 @@ private fun operacionAMap(operacion: Operacion): Map<String, Any> {
         "fecha" to operacion.fecha
     )
 }
+
+// -----------------------------------------------------
+// APLICACION PRINCIPAL
+// -----------------------------------------------------
 
 @Composable
 fun DispensadorApp() {
@@ -81,24 +103,52 @@ fun DispensadorApp() {
         )
     }
 
-    var correo by remember { mutableStateOf("") }
-    var contrasena by remember { mutableStateOf("") }
+    var correo by remember {
+        mutableStateOf("")
+    }
+
+    var contrasena by remember {
+        mutableStateOf("")
+    }
 
     // Identificador del dispensador seleccionado.
     var dispensadorSeleccionado by remember {
         mutableStateOf<String?>(null)
     }
 
-    // Nombre utilizado para registrar desde qué dispositivo
-    // se realizó una operación.
+    // Nombre utilizado para registrar operaciones.
     var dispositivo by remember {
         mutableStateOf("Celular 1")
     }
 
-    // Nivel simulado del dispensador seleccionado.
+    // Nivel de alimento.
     var nivelComida by remember {
         mutableIntStateOf(75)
     }
+
+    // -------------------------------------------------
+    // ESTADOS PERSISTENTES BLE
+    // -------------------------------------------------
+
+    val probandoArduinoState = remember {
+        mutableStateOf(false)
+    }
+
+    val conectadoArduinoState = remember {
+        mutableStateOf<Boolean?>(null)
+    }
+
+    val estadoArduinoState = remember {
+        mutableStateOf("Sin comprobar")
+    }
+
+    val respuestaArduinoState = remember {
+        mutableStateOf("")
+    }
+
+    // -------------------------------------------------
+    // ESTADOS DE LA APLICACION
+    // -------------------------------------------------
 
     var mensaje by remember {
         mutableStateOf("Sin operaciones todavía")
@@ -112,6 +162,10 @@ fun DispensadorApp() {
         mutableStateListOf<Horario>()
     }
 
+    // -------------------------------------------------
+    // FIREBASE
+    // -------------------------------------------------
+
     val uid = FirebaseAuth.getInstance().currentUser?.uid
 
     val baseDatos = remember {
@@ -120,10 +174,80 @@ fun DispensadorApp() {
         ).reference
     }
 
-    // Escucha los datos del dispensador seleccionado.
-    // Los horarios, las operaciones y el nivel quedan separados
-    // por identificador de dispensador, no por cuenta de usuario.
-    DisposableEffect(uid, pantalla, dispensadorSeleccionado) {
+    // Ultima distancia guardada.
+    // Se reinicia al cambiar de dispensador.
+    var ultimaDistanciaGuardada by remember(dispensadorSeleccionado) {
+        mutableStateOf<Float?>(null)
+    }
+
+    // -------------------------------------------------
+    // GUARDAR MEDICIONES DEL HC-SR04 EN FIREBASE
+    // -------------------------------------------------
+
+    fun guardarMedicionSensor(distancia: Float) {
+
+        val idDispensador = dispensadorSeleccionado
+
+        if (uid == null || idDispensador == null) {
+            return
+        }
+
+        if (distancia !in 2f..400f) {
+            return
+        }
+
+        // Redondear la distancia a un decimal.
+        val distanciaRedondeada =
+            (distancia * 10f).roundToInt() / 10f
+
+        val distanciaAnterior = ultimaDistanciaGuardada
+
+        // Evitar escrituras innecesarias.
+        // Solo guardar si cambia al menos 1 cm.
+        if (
+            distanciaAnterior != null &&
+            abs(distanciaRedondeada - distanciaAnterior) < 1f
+        ) {
+            return
+        }
+
+        // Calcular el porcentaje de alimento.
+        // 30 cm = vacío.
+        // 5 cm = lleno.
+        val porcentaje = (
+                (30f - distanciaRedondeada) * 100f / 25f
+                ).toInt().coerceIn(0, 100)
+
+        val referencia = baseDatos
+            .child("dispensadores")
+            .child(idDispensador)
+
+        // Guardar ambos valores juntos.
+        referencia.updateChildren(
+            mapOf(
+                "nivel" to porcentaje,
+                "distanciaCm" to distanciaRedondeada
+            )
+        ).addOnSuccessListener {
+
+            ultimaDistanciaGuardada = distanciaRedondeada
+
+        }.addOnFailureListener { error ->
+
+            mensaje =
+                "No se pudo guardar la medición: ${error.message}"
+        }
+    }
+
+    // -------------------------------------------------
+    // ESCUCHAR DATOS DE FIREBASE
+    // -------------------------------------------------
+
+    DisposableEffect(
+        uid,
+        pantalla,
+        dispensadorSeleccionado
+    ) {
 
         val idDispensador = dispensadorSeleccionado
 
@@ -133,12 +257,16 @@ fun DispensadorApp() {
             pantalla == Pantalla.SELECCION_DISPENSADOR ||
             idDispensador == null
         ) {
+
             horarios.clear()
             operaciones.clear()
+
             mensaje = "Sin operaciones todavía"
+
             nivelComida = 75
 
             onDispose { }
+
         } else {
 
             val referenciaDispensador = baseDatos
@@ -154,9 +282,14 @@ fun DispensadorApp() {
             val referenciaNivel = referenciaDispensador
                 .child("nivel")
 
+            // -----------------------------------------
+            // LISTENER DE HORARIOS
+            // -----------------------------------------
+
             val listenerHorarios = object : ValueEventListener {
 
                 override fun onDataChange(snapshot: DataSnapshot) {
+
                     horarios.clear()
 
                     snapshot.children.forEach { item ->
@@ -178,6 +311,7 @@ fun DispensadorApp() {
                             }
 
                         if (id != null && hora != null) {
+
                             horarios.add(
                                 Horario(
                                     id = id,
@@ -193,14 +327,20 @@ fun DispensadorApp() {
                 }
 
                 override fun onCancelled(error: DatabaseError) {
+
                     mensaje =
                         "Error al cargar horarios: ${error.message}"
                 }
             }
 
+            // -----------------------------------------
+            // LISTENER DE OPERACIONES
+            // -----------------------------------------
+
             val listenerOperaciones = object : ValueEventListener {
 
                 override fun onDataChange(snapshot: DataSnapshot) {
+
                     operaciones.clear()
 
                     snapshot.children
@@ -223,6 +363,7 @@ fun DispensadorApp() {
                                 nombreDispositivo != null &&
                                 fecha != null
                             ) {
+
                                 operaciones.add(
                                     Operacion(
                                         accion = accion,
@@ -234,48 +375,80 @@ fun DispensadorApp() {
                         }
 
                     mensaje = if (operaciones.isNotEmpty()) {
+
                         "${operaciones.first().accion} · " +
                                 operaciones.first().fecha
+
                     } else {
+
                         "Sin operaciones todavía"
                     }
                 }
 
                 override fun onCancelled(error: DatabaseError) {
+
                     mensaje =
                         "Error al cargar historial: ${error.message}"
                 }
             }
 
+            // -----------------------------------------
+            // LISTENER DEL NIVEL DE ALIMENTO
+            // -----------------------------------------
+
             val listenerNivel = object : ValueEventListener {
 
                 override fun onDataChange(snapshot: DataSnapshot) {
-                    nivelComida = snapshot.getValue(Int::class.java) ?: 75
+
+                    nivelComida =
+                        snapshot.getValue(Int::class.java) ?: 75
                 }
 
                 override fun onCancelled(error: DatabaseError) {
+
                     mensaje =
                         "Error al cargar nivel: ${error.message}"
                 }
             }
 
-            referenciaHorarios.addValueEventListener(listenerHorarios)
+            // Registrar listeners.
+            referenciaHorarios.addValueEventListener(
+                listenerHorarios
+            )
+
             referenciaOperaciones.addValueEventListener(
                 listenerOperaciones
             )
-            referenciaNivel.addValueEventListener(listenerNivel)
 
+            referenciaNivel.addValueEventListener(
+                listenerNivel
+            )
+
+            // Retirar listeners al cambiar de dispensador
+            // o salir de las pantallas correspondientes.
             onDispose {
-                referenciaHorarios.removeEventListener(listenerHorarios)
+
+                referenciaHorarios.removeEventListener(
+                    listenerHorarios
+                )
+
                 referenciaOperaciones.removeEventListener(
                     listenerOperaciones
                 )
-                referenciaNivel.removeEventListener(listenerNivel)
+
+                referenciaNivel.removeEventListener(
+                    listenerNivel
+                )
             }
         }
     }
 
+    // -------------------------------------------------
+    // REGISTRAR OPERACIONES
+    // -------------------------------------------------
+
     fun registrarOperacion(accion: String) {
+
         val idDispensador = dispensadorSeleccionado ?: return
 
         val operacion = Operacion(
@@ -284,9 +457,11 @@ fun DispensadorApp() {
             fecha = fechaActual()
         )
 
-        mensaje = "${operacion.accion} · ${operacion.fecha}"
+        mensaje =
+            "${operacion.accion} · ${operacion.fecha}"
 
         if (uid != null) {
+
             baseDatos
                 .child("dispensadores")
                 .child(idDispensador)
@@ -294,18 +469,24 @@ fun DispensadorApp() {
                 .push()
                 .setValue(operacionAMap(operacion))
                 .addOnFailureListener { error ->
+
                     mensaje =
                         "No se pudo guardar el historial: ${error.message}"
                 }
         }
     }
 
+    // -------------------------------------------------
+    // INTERFAZ PRINCIPAL
+    // -------------------------------------------------
+
     Scaffold(
         containerColor = Fondo,
+
         bottomBar = {
-            if (
-                pantalla != Pantalla.LOGIN
-            ) {
+
+            if (pantalla != Pantalla.LOGIN) {
+
                 NavigationBar(
                     containerColor = Color.White
                 ) {
@@ -313,12 +494,15 @@ fun DispensadorApp() {
                     NavigationBarItem(
                         selected = pantalla ==
                                 Pantalla.SELECCION_DISPENSADOR,
+
                         onClick = {
                             pantalla = Pantalla.SELECCION_DISPENSADOR
                         },
+
                         icon = {
                             Text("▦", fontSize = 22.sp)
                         },
+
                         label = {
                             Text("Dispensadores")
                         }
@@ -326,7 +510,9 @@ fun DispensadorApp() {
 
                     NavigationBarItem(
                         selected = pantalla == Pantalla.INICIO,
+
                         onClick = {
+
                             if (dispensadorSeleccionado != null) {
                                 pantalla = Pantalla.INICIO
                             } else {
@@ -334,9 +520,11 @@ fun DispensadorApp() {
                                     Pantalla.SELECCION_DISPENSADOR
                             }
                         },
+
                         icon = {
                             Text("⌂", fontSize = 22.sp)
                         },
+
                         label = {
                             Text("Inicio")
                         }
@@ -344,7 +532,9 @@ fun DispensadorApp() {
 
                     NavigationBarItem(
                         selected = pantalla == Pantalla.CONTROL,
+
                         onClick = {
+
                             if (dispensadorSeleccionado != null) {
                                 pantalla = Pantalla.CONTROL
                             } else {
@@ -352,9 +542,11 @@ fun DispensadorApp() {
                                     Pantalla.SELECCION_DISPENSADOR
                             }
                         },
+
                         icon = {
                             Text("◉", fontSize = 22.sp)
                         },
+
                         label = {
                             Text("Control")
                         }
@@ -362,7 +554,9 @@ fun DispensadorApp() {
 
                     NavigationBarItem(
                         selected = pantalla == Pantalla.HISTORIAL,
+
                         onClick = {
+
                             if (dispensadorSeleccionado != null) {
                                 pantalla = Pantalla.HISTORIAL
                             } else {
@@ -370,9 +564,11 @@ fun DispensadorApp() {
                                     Pantalla.SELECCION_DISPENSADOR
                             }
                         },
+
                         icon = {
                             Text("▤", fontSize = 22.sp)
                         },
+
                         label = {
                             Text("Historial")
                         }
@@ -380,6 +576,7 @@ fun DispensadorApp() {
                 }
             }
         }
+
     ) { padding ->
 
         Box(
@@ -390,33 +587,84 @@ fun DispensadorApp() {
 
             when (pantalla) {
 
+                // -------------------------------------
+                // LOGIN
+                // -------------------------------------
+
                 Pantalla.LOGIN -> LoginScreen(
+
                     correo = correo,
-                    onCorreoChange = { correo = it },
+
+                    onCorreoChange = {
+                        correo = it
+                    },
+
                     contrasena = contrasena,
-                    onContrasenaChange = { contrasena = it },
+
+                    onContrasenaChange = {
+                        contrasena = it
+                    },
+
                     onLogin = {
                         pantalla =
                             Pantalla.SELECCION_DISPENSADOR
                     }
                 )
 
+                // -------------------------------------
+                // SELECCIONAR DISPENSADOR
+                // -------------------------------------
+
                 Pantalla.SELECCION_DISPENSADOR ->
+
                     SeleccionarDispensadorScreen(
+
                         onSeleccionar = { id ->
+
                             dispensadorSeleccionado = id
+
                             mensaje = "Cargando dispensador..."
+
                             pantalla = Pantalla.INICIO
                         }
                     )
 
+                // -------------------------------------
+                // INICIO
+                // -------------------------------------
+
                 Pantalla.INICIO -> InicioScreen(
+
                     nivelComida = nivelComida,
+
                     mensaje = mensaje,
+
+                    probandoArduinoState = probandoArduinoState,
+                    conectadoArduinoState = conectadoArduinoState,
+                    estadoArduinoState = estadoArduinoState,
+                    respuestaArduinoState = respuestaArduinoState,
+
+                    // Enviar mediciones recibidas por BLE
+                    // a la función que guarda en Firebase.
+                    onSensorReading = { distancia ->
+
+                        guardarMedicionSensor(distancia)
+                    },
+
                     onControl = {
                         pantalla = Pantalla.CONTROL
                     },
+
                     onLogout = {
+
+                        // Desconectar Arduino al cerrar sesión.
+                        ArduinoBleClient.desconectar()
+
+                        probandoArduinoState.value = false
+                        conectadoArduinoState.value = null
+                        estadoArduinoState.value = "Sin comprobar"
+                        respuestaArduinoState.value = ""
+
                         FirebaseAuth.getInstance().signOut()
 
                         correo = ""
@@ -428,16 +676,23 @@ fun DispensadorApp() {
                         operaciones.clear()
 
                         nivelComida = 75
+
                         mensaje = "Sin operaciones todavía"
 
                         pantalla = Pantalla.LOGIN
                     }
                 )
 
+                // -------------------------------------
+                // CONTROL
+                // -------------------------------------
+
                 Pantalla.CONTROL -> ControlScreen(
+
                     dispositivo = dispositivo,
 
                     onCambiarDispositivo = {
+
                         dispositivo =
                             if (dispositivo == "Celular 1") {
                                 "Celular 2"
@@ -447,14 +702,23 @@ fun DispensadorApp() {
                     },
 
                     nivelComida = nivelComida,
+
                     horarios = horarios,
+
                     mensaje = mensaje,
 
+                    respuestaArduino = respuestaArduinoState.value,
+
+                    arduinoConectado =
+                        conectadoArduinoState.value == true,
+
                     onDispensar = {
+
                         val idDispensador =
                             dispensadorSeleccionado
 
                         if (idDispensador != null) {
+
                             val nuevoNivel =
                                 (nivelComida - 10).coerceAtLeast(0)
 
@@ -464,6 +728,7 @@ fun DispensadorApp() {
                                 .child("nivel")
                                 .setValue(nuevoNivel)
                                 .addOnFailureListener { error ->
+
                                     mensaje =
                                         "Error al actualizar nivel: " +
                                                 error.message
@@ -474,6 +739,10 @@ fun DispensadorApp() {
                             )
                         }
                     },
+
+                    // ---------------------------------
+                    // GUARDAR HORARIO
+                    // ---------------------------------
 
                     onGuardarHorario = { id, hora, dias ->
 
@@ -501,6 +770,7 @@ fun DispensadorApp() {
                                 .child(horario.id.toString())
                                 .setValue(horarioAMap(horario))
                                 .addOnFailureListener { error ->
+
                                     mensaje =
                                         "Error al guardar horario: " +
                                                 error.message
@@ -516,6 +786,10 @@ fun DispensadorApp() {
                         }
                     },
 
+                    // ---------------------------------
+                    // ACTIVAR / DESACTIVAR HORARIO
+                    // ---------------------------------
+
                     onAlternarHorario = { id ->
 
                         val idDispensador =
@@ -529,6 +803,7 @@ fun DispensadorApp() {
                             uid != null &&
                             idDispensador != null
                         ) {
+
                             val actualizado = horario.copy(
                                 activo = !horario.activo
                             )
@@ -540,6 +815,7 @@ fun DispensadorApp() {
                                 .child(id.toString())
                                 .setValue(horarioAMap(actualizado))
                                 .addOnFailureListener { error ->
+
                                     mensaje =
                                         "Error al cambiar horario: " +
                                                 error.message
@@ -555,6 +831,10 @@ fun DispensadorApp() {
                         }
                     },
 
+                    // ---------------------------------
+                    // ELIMINAR HORARIO
+                    // ---------------------------------
+
                     onEliminarHorario = { id ->
 
                         val idDispensador =
@@ -568,6 +848,7 @@ fun DispensadorApp() {
                             uid != null &&
                             idDispensador != null
                         ) {
+
                             baseDatos
                                 .child("dispensadores")
                                 .child(idDispensador)
@@ -575,6 +856,7 @@ fun DispensadorApp() {
                                 .child(id.toString())
                                 .removeValue()
                                 .addOnFailureListener { error ->
+
                                     mensaje =
                                         "Error al eliminar horario: " +
                                                 error.message
@@ -586,6 +868,10 @@ fun DispensadorApp() {
                         }
                     }
                 )
+
+                // -------------------------------------
+                // HISTORIAL
+                // -------------------------------------
 
                 Pantalla.HISTORIAL -> HistorialScreen(
                     operaciones = operaciones
