@@ -31,6 +31,7 @@ import cl.benja.dispensadoriot.Azul
 import cl.benja.dispensadoriot.Fondo
 import cl.benja.dispensadoriot.Turquesa
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun InicioScreen(
     nivelComida: Int,
@@ -42,7 +43,8 @@ fun InicioScreen(
     estadoArduinoState: MutableState<String>,
     respuestaArduinoState: MutableState<String>,
 
-    // Enviar distancia recibida hacia Firebase.
+    // Se conserva temporalmente para mantener
+    // la compatibilidad con DispensadorApp.
     onSensorReading: (Float) -> Unit,
 
     onControl: () -> Unit,
@@ -53,40 +55,71 @@ fun InicioScreen(
         mutableStateOf(false)
     }
 
-    // Estados BLE compartidos con DispensadorApp.
+    // =================================================
+    // ESTADOS BLE COMPARTIDOS
+    // =================================================
+
     var probandoArduino by probandoArduinoState
     var conectadoArduino by conectadoArduinoState
     var estadoArduino by estadoArduinoState
     var respuestaArduino by respuestaArduinoState
 
-    // -------------------------------------------------
-    // CALCULO DEL NIVEL MEDIANTE HC-SR04
-    // -------------------------------------------------
+    // =================================================
+    // SENSOR DE PROXIMIDAD HC-SR04
+    // =================================================
 
-    val distanciaSensor = Regex(
-        "D:([0-9]+(?:\\.[0-9]+)?)cm"
-    ).find(respuestaArduino)
-        ?.groupValues
-        ?.getOrNull(1)
-        ?.toFloatOrNull()
+    val distanciaSensor = remember(respuestaArduino) {
 
-    // Calibracion provisional:
-    // 30 cm = recipiente vacio.
-    // 5 cm = recipiente lleno.
-    val nivelSensor = distanciaSensor?.let { distancia ->
-
-        (
-                (30f - distancia) * 100f / 25f
-                ).toInt().coerceIn(0, 100)
+        Regex(
+            "D:([0-9]+(?:\\.[0-9]+)?)cm"
+        )
+            .find(respuestaArduino)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toFloatOrNull()
+            ?.takeIf { it in 2f..254f }
     }
 
-    // Si existe medicion local, mostrarla.
-    // Si no, mostrar el nivel recibido de Firebase.
-    val nivelMostrar = nivelSensor ?: nivelComida
+    val objetoDetectado = distanciaSensor?.let {
+        it <= 15f
+    }
 
-    // -------------------------------------------------
+    val estadoProximidad = when {
+
+        conectadoArduino != true ->
+            "Sin conexión con el sensor"
+
+        respuestaArduino == "SIN_LECTURA" ->
+            "No se obtuvo una lectura válida"
+
+        objetoDetectado == true ->
+            "Objeto detectado. Activación automática."
+
+        objetoDetectado == false ->
+            "Sin objeto cercano"
+
+        else ->
+            "Esperando medición del sensor..."
+    }
+
+    val colorProximidad = when {
+
+        conectadoArduino != true ->
+            Color.Gray
+
+        respuestaArduino == "SIN_LECTURA" ->
+            MaterialTheme.colorScheme.error
+
+        objetoDetectado == true ->
+            Turquesa
+
+        else ->
+            Azul
+    }
+
+    // =================================================
     // CONTEXTO Y PERMISOS BLUETOOTH
-    // -------------------------------------------------
+    // =================================================
 
     val context = LocalContext.current
 
@@ -107,18 +140,21 @@ fun InicioScreen(
         }
     }
 
-    // -------------------------------------------------
+    // =================================================
     // BUSCAR Y CONECTAR ARDUINO
-    // -------------------------------------------------
+    // =================================================
 
     val iniciarBusqueda: () -> Unit = {
 
         val bluetoothManager =
             context.getSystemService(BluetoothManager::class.java)
 
-        val bluetoothAdapter = bluetoothManager.adapter
+        val bluetoothAdapter = bluetoothManager?.adapter
 
-        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) {
+        if (
+            bluetoothAdapter == null ||
+            !bluetoothAdapter.isEnabled
+        ) {
 
             probandoArduino = false
             conectadoArduino = false
@@ -160,14 +196,17 @@ fun InicioScreen(
                             estadoArduino = "Conectado por BLE"
 
                             respuestaArduino =
-                                "Arduino conectada correctamente."
+                                "Verificando comunicación con Arduino..."
 
-                            // Prueba automatica de comunicacion.
+                            // Verificar comunicación mediante
+                            // una trama binaria PING.
                             ArduinoBleClient.enviarComando("PING") {
                                     exito, resultado ->
 
-                                if (!exito) {
-                                    respuestaArduino = resultado
+                                respuestaArduino = if (exito) {
+                                    "Comunicación verificada correctamente (ACK)."
+                                } else {
+                                    resultado
                                 }
                             }
                         },
@@ -189,30 +228,44 @@ fun InicioScreen(
                         },
 
                         // ---------------------------------
-                        // RECIBIR MENSAJES DEL ARDUINO
+                        // RECIBIR INFORMACION DEL ARDUINO
                         // ---------------------------------
 
                         onMessageReceived = { respuesta ->
 
-                            respuestaArduino =
-                                "Respuesta Arduino: $respuesta"
+                            when {
 
-                            // Extraer la distancia enviada por Arduino.
-                            val distancia = Regex(
-                                "D:([0-9]+(?:\\.[0-9]+)?)cm"
-                            )
-                                .find(respuesta)
-                                ?.groupValues
-                                ?.getOrNull(1)
-                                ?.toFloatOrNull()
+                                respuesta.startsWith("D:") -> {
 
-                            // Enviar solamente mediciones validas.
-                            if (
-                                distancia != null &&
-                                distancia in 2f..400f
-                            ) {
+                                    // Distancia de proximidad.
+                                    respuestaArduino = respuesta
+                                }
 
-                                onSensorReading(distancia)
+                                respuesta == "SIN_LECTURA" -> {
+
+                                    respuestaArduino = respuesta
+                                }
+
+                                respuesta.startsWith("TRAMA_INVALIDA") -> {
+
+                                    respuestaArduino = respuesta
+
+                                    estadoArduino =
+                                        "Se recibió una trama inválida"
+                                }
+
+                                respuesta.startsWith("EVENTO_HORARIO:") -> {
+
+                                    respuestaArduino = respuesta
+
+                                    estadoArduino =
+                                        "Dispensación programada ejecutada"
+                                }
+
+                                else -> {
+
+                                    respuestaArduino = respuesta
+                                }
                             }
                         },
 
@@ -264,15 +317,18 @@ fun InicioScreen(
         }
     }
 
-    // -------------------------------------------------
+    // =================================================
     // SOLICITAR PERMISOS BLUETOOTH
-    // -------------------------------------------------
+    // =================================================
 
     val solicitarPermisos = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { resultados ->
 
-        if (resultados.values.all { it }) {
+        if (
+            resultados.values.all { it } &&
+            resultados.isNotEmpty()
+        ) {
 
             iniciarBusqueda()
 
@@ -288,9 +344,9 @@ fun InicioScreen(
         }
     }
 
-    // -------------------------------------------------
+    // =================================================
     // INTERFAZ PRINCIPAL
-    // -------------------------------------------------
+    // =================================================
 
     Column(
         modifier = Modifier
@@ -308,7 +364,9 @@ fun InicioScreen(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
+
             verticalAlignment = Alignment.CenterVertically,
+
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
 
@@ -345,11 +403,13 @@ fun InicioScreen(
             colors = CardDefaults.cardColors(
                 containerColor = Color.White
             ),
+
             shape = RoundedCornerShape(20.dp)
         ) {
 
             Column(
                 modifier = Modifier.padding(20.dp),
+
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
 
@@ -378,59 +438,53 @@ fun InicioScreen(
 
                 HorizontalDivider()
 
+                // Estado del dispensador.
                 Text(
                     text = "Estado actual",
                     color = Color.Gray
                 )
 
                 Text(
-                    text = "Listo para dispensar",
-                    fontSize = 18.sp
-                )
+                    text = if (conectadoArduino == true) {
+                        "Listo para dispensar"
+                    } else {
+                        "Esperando conexión"
+                    },
 
-                Text(
-                    text = "Nivel de alimento estimado",
-                    color = Color.Gray
-                )
-
-                // Porcentaje calculado con el sensor o Firebase.
-                Text(
-                    text = "$nivelMostrar %",
-                    fontSize = 32.sp,
+                    fontSize = 18.sp,
                     color = Azul
                 )
 
-                // Barra de progreso.
-                LinearProgressIndicator(
-                    progress = {
-                        nivelMostrar / 100f
-                    },
+                HorizontalDivider()
 
-                    modifier = Modifier.fillMaxWidth(),
+                // -------------------------------------
+                // SENSOR DE PROXIMIDAD
+                // -------------------------------------
 
-                    color = Turquesa
+                Text(
+                    text = "Sensor de proximidad HC-SR04",
+                    color = Azul,
+                    fontSize = 17.sp
                 )
 
-                // Mostrar distancia detectada localmente.
+                Text(
+                    text = estadoProximidad,
+                    fontSize = 16.sp,
+                    color = colorProximidad
+                )
+
                 if (distanciaSensor != null) {
 
                     Text(
                         text = "Distancia detectada: " +
                                 String.format(
                                     java.util.Locale.getDefault(),
-                                    "%.1f cm",
+                                    "%.1f",
                                     distanciaSensor
-                                ),
+                                ) + " cm",
 
                         fontSize = 14.sp,
                         color = Color.DarkGray
-                    )
-
-                    Text(
-                        text = "Medición recibida desde HC-SR04",
-
-                        fontSize = 12.sp,
-                        color = Turquesa
                     )
 
                 } else if (conectadoArduino == true) {
@@ -444,9 +498,16 @@ fun InicioScreen(
                 }
 
                 Text(
-                    text = "Calibración provisional: 30 cm = vacío y 5 cm = lleno.",
+                    text = "La detección a 15 cm o menos activa automáticamente la compuerta. El sensor no mide la cantidad de alimento.",
 
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
+                    color = Color.Gray
+                )
+
+                Text(
+                    text = "El sensor vuelve a quedar preparado cuando el objeto se aleja a más de 20 cm.",
+
+                    fontSize = 12.sp,
                     color = Color.Gray
                 )
             }
@@ -460,11 +521,13 @@ fun InicioScreen(
             colors = CardDefaults.cardColors(
                 containerColor = Color.White
             ),
+
             shape = RoundedCornerShape(20.dp)
         ) {
 
             Column(
                 modifier = Modifier.padding(16.dp),
+
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
 
@@ -551,7 +614,8 @@ fun InicioScreen(
 
                     Text(
                         text = respuestaArduino,
-                        color = Color.DarkGray
+                        color = Color.DarkGray,
+                        fontSize = 13.sp
                     )
                 }
 
@@ -629,16 +693,16 @@ fun InicioScreen(
         }
 
         Text(
-            text = "El nivel mostrado mediante el sensor es una estimación provisional.",
+            text = "El dispensador puede activarse por proximidad, desde la aplicación o mediante horarios programados.",
 
             fontSize = 12.sp,
             color = Color.Gray
         )
     }
 
-    // -------------------------------------------------
+    // =================================================
     // CONFIRMACION ANTES DE CERRAR SESION
-    // -------------------------------------------------
+    // =================================================
 
     if (mostrarConfirmacion) {
 

@@ -1,3 +1,4 @@
+
 package cl.benja.dispensadoriot.ui.screens
 
 import androidx.compose.foundation.clickable
@@ -58,42 +59,21 @@ fun SeleccionarDispensadorScreen(
                 modifier = Modifier.padding(20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f)
+                ) {
                     Text(
                         text = "Dispensador 1",
                         style = MaterialTheme.typography.titleLarge
                     )
+
                     Text("Dispensador principal")
                 }
-                Text("›", style = MaterialTheme.typography.headlineMedium)
-            }
-        }
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable {
-                    onSeleccionar("dispensador_02")
-                },
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            )
-        ) {
-            Row(
-                modifier = Modifier.padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Dispensador 2",
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    Text("Dispensador secundario")
-                }
-                Text("›", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    text = "›",
+                    style = MaterialTheme.typography.headlineMedium
+                )
             }
         }
     }

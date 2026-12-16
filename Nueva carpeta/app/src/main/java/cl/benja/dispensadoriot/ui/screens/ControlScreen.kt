@@ -2,67 +2,56 @@
 package cl.benja.dispensadoriot.ui.screens
 
 import android.app.TimePickerDialog
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+
 import androidx.compose.material3.*
+
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.SnapshotStateList
+
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
 import cl.benja.dispensadoriot.Azul
 import cl.benja.dispensadoriot.Turquesa
 import cl.benja.dispensadoriot.data.Horario
+
 import java.util.Locale
-import kotlin.math.roundToInt
 
-// Calibracion provisional del sensor.
-private const val DISTANCIA_VACIO_CM = 30f
-private const val DISTANCIA_LLENO_CM = 5f
-
-// Obtener la distancia enviada por Arduino mediante BLE.
-private fun extraerDistanciaCm(mensaje: String): Float? {
-
-    val coincidencia = Regex(
-        "D:([0-9]+(?:\\.[0-9]+)?)cm"
-    ).find(mensaje)
-
-    return coincidencia
-        ?.groupValues
-        ?.getOrNull(1)
-        ?.toFloatOrNull()
-}
-
-// Convertir la distancia en un porcentaje aproximado.
-private fun calcularNivelEstimado(distanciaCm: Float): Int {
-
-    val porcentaje =
-        (DISTANCIA_VACIO_CM - distanciaCm) * 100f /
-                (DISTANCIA_VACIO_CM - DISTANCIA_LLENO_CM)
-
-    return porcentaje.roundToInt().coerceIn(0, 100)
-}
-
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun ControlScreen(
     dispositivo: String,
     onCambiarDispositivo: () -> Unit,
+
     nivelComida: Int,
     horarios: SnapshotStateList<Horario>,
+
     mensaje: String,
     respuestaArduino: String,
     arduinoConectado: Boolean,
+
     onDispensar: () -> Unit,
+    onCerrarCompuerta: () -> Unit,
+    onSincronizarHorarios: () -> Unit,
+
     onGuardarHorario: (Long?, String, List<String>) -> Unit,
     onAlternarHorario: (Long) -> Unit,
     onEliminarHorario: (Long) -> Unit
 ) {
+
+    // =================================================
+    // ESTADOS DE LA PANTALLA
+    // =================================================
 
     var confirmarDispensacion by remember {
         mutableStateOf(false)
@@ -93,40 +82,18 @@ fun ControlScreen(
     val contexto = LocalContext.current
 
     val diasSemana = listOf(
-        "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"
+        "Lun",
+        "Mar",
+        "Mié",
+        "Jue",
+        "Vie",
+        "Sáb",
+        "Dom"
     )
 
-    // Leer la ultima distancia recibida por BLE.
-    val distanciaSensorCm = extraerDistanciaCm(respuestaArduino)
-
-    // Calcular el porcentaje a partir de la distancia.
-    val porcentajeSensor = distanciaSensorCm?.let {
-        calcularNivelEstimado(it)
-    }
-
-    val distanciaTexto = distanciaSensorCm?.let {
-        String.format(
-            Locale.getDefault(),
-            "%.1f cm",
-            it
-        )
-    }
-
-    // Clasificar el nivel estimado.
-    val estadoNivel = when {
-        porcentajeSensor == null -> "Sin medición"
-        porcentajeSensor >= 70 -> "Nivel alto"
-        porcentajeSensor >= 30 -> "Nivel medio"
-        else -> "Nivel bajo"
-    }
-
-    // Color del indicador.
-    val colorNivel = when {
-        porcentajeSensor == null -> Color.Gray
-        porcentajeSensor >= 70 -> Turquesa
-        porcentajeSensor >= 30 -> Azul
-        else -> MaterialTheme.colorScheme.error
-    }
+    // =================================================
+    // INTERFAZ PRINCIPAL
+    // =================================================
 
     Column(
         modifier = Modifier
@@ -143,9 +110,9 @@ fun ControlScreen(
             color = Azul
         )
 
-        // -------------------------------------------------
-        // TARJETA DEL SENSOR ULTRASONICO HC-SR04
-        // -------------------------------------------------
+        // =================================================
+        // ESTADO DE CONEXION
+        // =================================================
 
         Card(
             colors = CardDefaults.cardColors(
@@ -156,155 +123,83 @@ fun ControlScreen(
 
             Column(
                 modifier = Modifier.padding(18.dp),
-
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
 
                 Text(
-                    text = "Nivel aproximado de alimento",
+                    text = "Estado de conexión",
                     fontSize = 19.sp,
                     color = Azul
                 )
 
                 Text(
                     text = if (arduinoConectado) {
-                        "Sensor HC-SR04 · Conectado por BLE"
+                        "Arduino conectada por BLE"
                     } else {
-                        "Sensor HC-SR04 · Sin conexión BLE"
+                        "Arduino sin conexión"
                     },
-
                     color = if (arduinoConectado) {
                         Turquesa
                     } else {
-                        Color.Gray
-                    },
-
-                    fontSize = 13.sp
+                        MaterialTheme.colorScheme.error
+                    }
                 )
 
-                // Si Arduino no esta conectada.
-                if (!arduinoConectado) {
+                if (respuestaArduino.isNotBlank()) {
+
+                    HorizontalDivider()
 
                     Text(
-                        text = "Conecta la Arduino desde la pantalla Inicio para recibir mediciones.",
-                        color = Color.Gray
-                    )
-
-                    // Si el sensor no ha obtenido una lectura.
-                } else if (respuestaArduino.contains("SIN_LECTURA")) {
-
-                    Text(
-                        text = "El sensor no obtuvo una lectura válida. Comprueba que no haya obstáculos o que el objeto esté dentro del rango de medición.",
-                        color = MaterialTheme.colorScheme.error
-                    )
-
-                    // Si aun no llega la primera distancia.
-                } else if (
-                    distanciaTexto == null ||
-                    porcentajeSensor == null
-                ) {
-
-                    Text(
-                        text = "Esperando la primera medición del sensor...",
-                        color = Color.Gray
-                    )
-
-                } else {
-
-                    // Porcentaje y estado.
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-
-                        verticalAlignment = Alignment.Bottom,
-
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-
-                        Text(
-                            text = "$porcentajeSensor%",
-                            fontSize = 36.sp,
-                            color = colorNivel
-                        )
-
-                        Text(
-                            text = estadoNivel,
-                            color = colorNivel,
-                            fontSize = 15.sp
-                        )
-                    }
-
-                    // Barra de progreso.
-                    LinearProgressIndicator(
-                        progress = {
-                            porcentajeSensor / 100f
-                        },
-
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(10.dp),
-
-                        color = colorNivel,
-
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
-                    )
-
-                    // Distancia detectada.
-                    Text(
-                        text = "Distancia detectada: $distanciaTexto",
-                        fontSize = 15.sp,
-                        color = Color.DarkGray
+                        text = respuestaArduino,
+                        color = Color.DarkGray,
+                        fontSize = 13.sp
                     )
                 }
-
-                HorizontalDivider()
-
-                Text(
-                    text = "Estimación provisional: 30 cm = vacío y 5 cm = lleno. Debe calibrarse cuando se instale el recipiente real.",
-
-                    fontSize = 12.sp,
-
-                    color = Color.Gray
-                )
             }
         }
 
-        // -------------------------------------------------
-        // CONTROL MANUAL DEL DISPENSADOR
-        // -------------------------------------------------
+        // =================================================
+        // CONTROL MANUAL DE LA COMPUERTA
+        // =================================================
 
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = Color.White
             ),
-
             shape = RoundedCornerShape(20.dp)
         ) {
 
             Column(
                 modifier = Modifier.padding(18.dp),
-
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
 
                 Text(
-                    text = "Dispensador principal",
-                    fontSize = 19.sp
+                    text = "Control manual",
+                    fontSize = 19.sp,
+                    color = Azul
                 )
 
                 Text(
-                    "Nivel registrado en la aplicación: $nivelComida%"
+                    text = "Puedes activar la dispensación desde la aplicación sin esperar a que el sensor detecte proximidad.",
+                    fontSize = 13.sp,
+                    color = Color.Gray
                 )
 
-                Text(
-                    "Estado: Listo para dispensar"
-                )
+                // -----------------------------------------
+                // ABRIR COMPUERTA
+                // -----------------------------------------
 
                 Button(
                     onClick = {
                         confirmarDispensacion = true
                     },
 
-                    modifier = Modifier.fillMaxWidth(),
+                    enabled = arduinoConectado,
+
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
 
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Turquesa
@@ -317,23 +212,95 @@ fun ControlScreen(
                     )
                 }
 
+                // -----------------------------------------
+                // CERRAR COMPUERTA
+                // -----------------------------------------
+
+                OutlinedButton(
+                    onClick = onCerrarCompuerta,
+
+                    enabled = arduinoConectado,
+
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+
+                    Text("Cerrar compuerta")
+                }
+
                 Text(
-                    text = "La operación de dispensación todavía se registra como simulación.",
+                    text = "La activación manual utiliza el mismo servo que la detección automática del HC-SR04.",
 
                     fontSize = 12.sp,
-
                     color = Color.Gray
                 )
             }
         }
 
-        // -------------------------------------------------
+        // =================================================
+        // CONFIRMACION DE DISPENSACION
+        // =================================================
+
+        // =================================================
+        // SINCRONIZACION DE HORARIOS
+        // =================================================
+
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = Color.White
+            ),
+            shape = RoundedCornerShape(20.dp)
+        ) {
+
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+
+                Text(
+                    text = "Sincronización de horarios",
+                    fontSize = 19.sp,
+                    color = Azul
+                )
+
+                Text(
+                    text = "Envía los horarios guardados en Firebase al Arduino. El reloj RTC ejecutará las alarmas aunque el celular esté desconectado.",
+                    fontSize = 13.sp,
+                    color = Color.Gray
+                )
+
+                Button(
+                    onClick = onSincronizarHorarios,
+
+                    enabled = arduinoConectado,
+
+                    modifier = Modifier.fillMaxWidth(),
+
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Azul
+                    )
+                ) {
+
+                    Text(
+                        text = "Sincronizar horarios con Arduino",
+                        color = Color.White
+                    )
+                }
+
+                Text(
+                    text = "Capacidad del Arduino: máximo 8 horarios.",
+
+                    fontSize = 12.sp,
+                    color = Color.Gray
+                )
+            }
+        }
+
+        // =================================================
         // SELECTOR DEL DISPOSITIVO
-        // -------------------------------------------------
+        // =================================================
 
         OutlinedButton(
             onClick = onCambiarDispositivo,
-
             modifier = Modifier.fillMaxWidth()
         ) {
 
@@ -349,15 +316,26 @@ fun ControlScreen(
 
         HorizontalDivider()
 
-        // -------------------------------------------------
+        // =================================================
         // PROGRAMACION DE ALIMENTACION
-        // -------------------------------------------------
+        // =================================================
 
         Text(
             text = "Programar alimentación",
             fontSize = 23.sp,
             color = Azul
         )
+
+        Text(
+            text = "Configura las horas y los días en que deseas que el dispensador active la compuerta automáticamente.",
+
+            fontSize = 13.sp,
+            color = Color.Gray
+        )
+
+        // ---------------------------------------------
+        // AGREGAR HORARIO
+        // ---------------------------------------------
 
         Button(
             onClick = {
@@ -366,12 +344,18 @@ fun ControlScreen(
                 horaElegida = "08:30"
 
                 diasElegidos = setOf(
-                    "Lun", "Mar", "Mié", "Jue", "Vie"
+                    "Lun",
+                    "Mar",
+                    "Mié",
+                    "Jue",
+                    "Vie"
                 )
 
                 errorHorario = ""
                 mostrarDialogoHorario = true
             },
+
+            enabled = horarios.size < 8,
 
             modifier = Modifier.fillMaxWidth(),
 
@@ -383,6 +367,19 @@ fun ControlScreen(
             Text("+ Agregar horario")
         }
 
+        if (horarios.size >= 8) {
+
+            Text(
+                text = "Has alcanzado el máximo de 8 horarios del Arduino.",
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 12.sp
+            )
+        }
+
+        // =================================================
+        // LISTA DE HORARIOS
+        // =================================================
+
         if (horarios.isEmpty()) {
 
             Text(
@@ -391,13 +388,14 @@ fun ControlScreen(
             )
         }
 
-        // Lista de horarios existentes.
         horarios.forEach { horario ->
 
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = Color.White
-                )
+                ),
+
+                shape = RoundedCornerShape(16.dp)
             ) {
 
                 Column(
@@ -439,8 +437,12 @@ fun ControlScreen(
                         text = "Días: ${horario.dias.joinToString(", ")}"
                     )
 
+                    HorizontalDivider()
+
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier.fillMaxWidth(),
+
+                        horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
 
                         TextButton(
@@ -476,7 +478,11 @@ fun ControlScreen(
                         TextButton(
                             onClick = {
                                 onEliminarHorario(horario.id)
-                            }
+                            },
+
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            )
                         ) {
 
                             Text("Eliminar")
@@ -487,17 +493,16 @@ fun ControlScreen(
         }
 
         Text(
-            text = "Los horarios son simulados y no activan un dispensador físico.",
+            text = "Los horarios se almacenan en Firebase. Después de modificarlos, sincronízalos con Arduino para que puedan ejecutarse mediante el RTC.",
 
             fontSize = 12.sp,
-
             color = Color.Gray
         )
     }
 
-    // -------------------------------------------------
-    // CONFIRMACION DE DISPENSACION
-    // -------------------------------------------------
+    // =================================================
+    // DIALOGO DE CONFIRMACION DE DISPENSACION
+    // =================================================
 
     if (confirmarDispensacion) {
 
@@ -511,7 +516,9 @@ fun ControlScreen(
             },
 
             text = {
-                Text("¿Deseas registrar una orden de dispensación?")
+                Text(
+                    "¿Deseas abrir la compuerta del dispensador ahora?"
+                )
             },
 
             confirmButton = {
@@ -542,9 +549,9 @@ fun ControlScreen(
         )
     }
 
-    // -------------------------------------------------
+    // =================================================
     // DIALOGO PARA CREAR O EDITAR HORARIOS
-    // -------------------------------------------------
+    // =================================================
 
     if (mostrarDialogoHorario) {
 
